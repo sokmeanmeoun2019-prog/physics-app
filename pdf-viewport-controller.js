@@ -207,7 +207,9 @@
 
         // Pinch state
         let pinching = false;
+        let waitForAllFingersLift = false;
         let lastPinchEndedAt = 0;
+        let lastZoomAt = 0;
         let startDist = 0;
         let startScale = 1;
         let startMidX = 0;
@@ -228,7 +230,9 @@
         function commitPinchZoom() {
             if (!pinching) return;
             pinching = false;
+            waitForAllFingersLift = true;
             lastPinchEndedAt = Date.now();
+            lastZoomAt = lastPinchEndedAt;
 
             const targetEl = pinchTargetEl;
             pinchTargetEl = null;
@@ -283,6 +287,8 @@
             if (touches.length === 2) {
                 e.preventDefault();
                 pinching = true;
+                waitForAllFingersLift = true;
+                lastZoomAt = Date.now();
 
                 const t0 = touches[0];
                 const t1 = touches[1];
@@ -306,10 +312,14 @@
                     pinchTargetEl.style.willChange = 'transform';
                 }
             } else if (touches.length === 1) {
+                if (waitForAllFingersLift) {
+                    e.preventDefault();
+                    return;
+                }
                 // Guard iOS Safari horizontal history edge swipe when reading zoomed PDFs near screen edge
                 const x = touches[0].clientX;
                 const isZoomedHoriz = scrollContainer.scrollWidth > scrollContainer.clientWidth + 4;
-                if (isZoomedHoriz && (x < 18 || x > global.innerWidth - 18)) {
+                if (isZoomedHoriz && (x < 24 || x > global.innerWidth - 24)) {
                     e.preventDefault();
                 }
             }
@@ -344,8 +354,8 @@
                 if (onPreviewScale) {
                     onPreviewScale(candidateScale);
                 }
-            } else if (pinching) {
-                // Prevent jump while one finger remains briefly after lifting the other finger
+            } else if (pinching || waitForAllFingersLift) {
+                // Prevent residual single-finger fling/page-jump while lifting fingers after pinch
                 e.preventDefault();
             }
         }, { passive: false });
@@ -355,12 +365,18 @@
             if (pinching && (!e.touches || e.touches.length < 2)) {
                 commitPinchZoom();
             }
+            if (!e.touches || e.touches.length === 0) {
+                waitForAllFingersLift = false;
+            }
         }, { passive: false });
 
         bind(scrollContainer, 'touchcancel', function (e) {
             e.stopPropagation();
             if (pinching) {
                 commitPinchZoom();
+            }
+            if (!e.touches || e.touches.length === 0) {
+                waitForAllFingersLift = false;
             }
         }, { passive: true });
 
@@ -370,6 +386,7 @@
             if (e.ctrlKey || e.metaKey) {
                 e.preventDefault();
                 e.stopPropagation();
+                lastZoomAt = Date.now();
                 if (pinching || !onApplyZoom) return;
 
                 const modeMult = e.deltaMode === 1 ? 20 : (e.deltaMode === 2 ? 120 : 1);
@@ -396,13 +413,18 @@
                 return;
             }
 
-            // Block horizontal trackpad overscroll from triggering Safari/Chrome history Back/Forward
+            // Block horizontal trackpad overscroll (including diagonal swipes) from triggering history Back/Forward
             const maxLeft = Math.max(0, scrollContainer.scrollWidth - scrollContainer.clientWidth);
-            if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
-                if ((scrollContainer.scrollLeft <= 0 && e.deltaX < 0) ||
-                    (scrollContainer.scrollLeft >= maxLeft - 1 && e.deltaX > 0)) {
-                    e.preventDefault();
-                }
+            const maxTop = Math.max(0, scrollContainer.scrollHeight - scrollContainer.clientHeight);
+            const absX = Math.abs(e.deltaX);
+            const absY = Math.abs(e.deltaY);
+            const atHorizStart = scrollContainer.scrollLeft <= 0 && e.deltaX < 0;
+            const atHorizEnd = scrollContainer.scrollLeft >= maxLeft - 1 && e.deltaX > 0;
+            if ((absX > absY || (absX > 4 && absX >= absY * 0.55)) && (maxLeft <= 0 || atHorizStart || atHorizEnd)) {
+                e.preventDefault();
+            } else if ((Date.now() - lastZoomAt < 500) || (maxLeft > 2 && ((scrollContainer.scrollTop <= 0 && e.deltaY < 0) || (scrollContainer.scrollTop >= maxTop - 1 && e.deltaY > 0)))) {
+                // Prevent post-zoom trackpad momentum or zoomed panning from chaining scroll into outer page sections
+                e.preventDefault();
             }
             e.stopPropagation();
         }, { passive: false });
@@ -492,6 +514,33 @@
         };
         bind(global, 'resize', onWindowResize);
         bind(global, 'orientationchange', onWindowResize);
+
+        // Optional outer wrapper isolation (toolbar/borders never leak pinch or Ctrl+Wheel to browser page)
+        const isolationWrapper = opts.isolationWrapper;
+        if (isolationWrapper && isolationWrapper !== scrollContainer) {
+            ['gesturestart', 'gesturechange', 'gestureend'].forEach(function (gEv) {
+                bind(isolationWrapper, gEv, function (e) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                }, { passive: false });
+            });
+            bind(isolationWrapper, 'wheel', function (e) {
+                if (e.ctrlKey || e.metaKey) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    lastZoomAt = Date.now();
+                } else if (Date.now() - lastZoomAt < 500) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                }
+            }, { passive: false });
+            bind(isolationWrapper, 'touchmove', function (e) {
+                if (e.touches && e.touches.length >= 2) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                }
+            }, { passive: false });
+        }
 
         requestAnimationFrame(updatePannableCursor);
 

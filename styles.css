@@ -2771,6 +2771,7 @@ body.pdf-modal-open .worksheet-container {
 }
 
 #pdf-pages-mount,
+#ws-pdf-pages-mount,
 #ws-pages-mount,
 #ow-pdf-pages-mount,
 #ms-pdf-pages-mount,
@@ -2782,6 +2783,16 @@ body.pdf-modal-open .worksheet-container {
     width: max-content;
     margin: 0 auto;
     box-sizing: border-box;
+    transform-origin: top center;
+}
+
+#ws-pdf-viewer-wrapper {
+    overscroll-behavior: contain;
+    touch-action: manipulation;
+}
+
+#ws-pdf-pages-mount .pdf-shield-overlay {
+    touch-action: pan-x pan-y !important;
 }
 
 .pdf-scroll-container.pdf-pannable {
