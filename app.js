@@ -4620,12 +4620,16 @@ function loadLessonDetail(lessonOrId, pushRoute = true) {
 
     showView(viewLessonDetail);
 
-    // Pre-populate and hydrate all tabs immediately
+    // Pre-populate lightweight tabs; defer EN-Worksheet PDF mounting until tab is visible (matches KH-Worksheet)
     currentFlashcardIndex = 0;
     if (typeof updateFlashcard === 'function') updateFlashcard();
     if (typeof initQuiz === 'function') initQuiz();
     if (typeof renderEbook === 'function') renderEbook(lesson);
-    if (typeof renderWorksheet === 'function') renderWorksheet(lesson);
+    cleanupCurrentWorksheetSession();
+    currentLoadedWorksheetLessonId = null;
+    currentLoadedWorksheetSectionIdx = null;
+    const staleWsEl = document.getElementById('lesson-worksheet');
+    if (staleWsEl) staleWsEl.innerHTML = '';
     if (typeof renderKHWorksheet === 'function') renderKHWorksheet(lesson);
     else if (typeof window.renderKHWorksheet === 'function') window.renderKHWorksheet(lesson);
     if (typeof renderGame === 'function') renderGame(lesson);
@@ -4634,7 +4638,6 @@ function loadLessonDetail(lessonOrId, pushRoute = true) {
     renderedTabsInCurrentLesson.add('flashcards');
     renderedTabsInCurrentLesson.add('quiz');
     renderedTabsInCurrentLesson.add('ebook');
-    renderedTabsInCurrentLesson.add('worksheet');
     renderedTabsInCurrentLesson.add('kh-worksheet');
     renderedTabsInCurrentLesson.add('game');
     
@@ -6662,7 +6665,7 @@ function renderWorksheet(lesson) {
 
             ${topicsSelectorHtml}
 
-            <div class="pdf-viewer-wrapper" id="ws-pdf-viewer-wrapper" oncontextmenu="return false;" oncopy="return false;" oncut="return false;" onselectstart="return false;" ondragstart="return false;">
+            <div class="pdf-viewer-wrapper ws-exam-embedded-window" id="ws-pdf-viewer-wrapper" oncontextmenu="return false;" oncopy="return false;" oncut="return false;" onselectstart="return false;" ondragstart="return false;">
                 <div class="pdf-toolbar">
                     <div class="pdf-toolbar-group">
                         <button type="button" class="pdf-btn" id="ws-pdf-prev-btn" title="Previous Page (Left Arrow)">
@@ -6698,7 +6701,7 @@ function renderWorksheet(lesson) {
                     </div>
                 </div>
 
-                <div class="pdf-scroll-container" id="ws-pdf-scroll-container" oncontextmenu="return false;" oncopy="return false;" oncut="return false;" onselectstart="return false;" ondragstart="return false;">
+                <div class="exam-viewer-body" id="ws-pdf-scroll-container" oncontextmenu="return false;" oncopy="return false;" oncut="return false;" onselectstart="return false;" ondragstart="return false;">
                     <button type="button" class="pdf-floating-exit-btn" id="ws-pdf-floating-exit-btn" title="Exit Fullscreen Practice Mode">
                         <i class="fa-solid fa-xmark"></i> <span>Exit Fullscreen</span>
                     </button>
@@ -6706,7 +6709,7 @@ function renderWorksheet(lesson) {
                         <i class="fa-solid fa-circle-notch fa-spin"></i>
                         <span id="ws-pdf-loading-status">Loading EN-Worksheet pages...</span>
                     </div>
-                    <div id="ws-pdf-pages-mount" oncontextmenu="return false;" oncopy="return false;" oncut="return false;" onselectstart="return false;" ondragstart="return false;"></div>
+                    <div id="ws-pdf-pages-mount" class="exam-viewer-mount" oncontextmenu="return false;" oncopy="return false;" oncut="return false;" onselectstart="return false;" ondragstart="return false;"></div>
                 </div>
             </div>
 
@@ -7069,7 +7072,9 @@ function renderWorksheet(lesson) {
                 let zoomMultiplier = 1.0;
                 let renderEpoch = 0;
                 let wsSessionClosed = false;
+                let lastZoomActionAt = 0;
                 let lastContainerWidth = scrollContainer ? (scrollContainer.clientWidth || 0) : 0;
+                let viewportCtrl = null;
 
                 function getAvailableWidth() {
                     if (!scrollContainer) return Math.max((window.innerWidth || 800) - 36, 240);
@@ -7109,14 +7114,15 @@ function renderWorksheet(lesson) {
                 const initScale = getPageScale(baseW);
                 for (let p = 1; p <= numPages; p++) {
                     const card = document.createElement('div');
-                    card.className = 'pdf-page-card';
+                    card.className = 'exam-page-card';
                     card.id = `ws-pdf-page-${p}`;
                     card.dataset.page = p;
                     card.dataset.baseW = String(baseW);
                     card.dataset.baseH = String(baseH);
+                    if (p === 1) card.dataset.hydrated = '1';
                     card.style.width = `${Math.round(baseW * initScale)}px`;
                     card.style.height = `${Math.round(baseH * initScale)}px`;
-                    card.style.margin = '0 auto 1.25rem auto';
+                    card.style.margin = '0 auto 1.5rem auto';
                     card.style.display = 'block';
                     card.style.touchAction = 'pan-x pan-y';
                     card.style.pointerEvents = 'auto';
@@ -7127,20 +7133,24 @@ function renderWorksheet(lesson) {
                     placeholder.className = 'pdf-loading-card';
                     placeholder.id = `ws-pdf-placeholder-${p}`;
                     placeholder.innerHTML = `<i class="fa-solid fa-circle-notch fa-spin"></i><span>Page ${p}</span>`;
+                    placeholder.style.height = '100%';
+                    placeholder.style.minHeight = '0';
                     placeholder.style.pointerEvents = 'none';
                     placeholder.style.userSelect = 'none';
 
                     const canvas = document.createElement('canvas');
-                    canvas.className = 'pdf-page-canvas';
+                    canvas.className = 'exam-page-canvas';
                     canvas.id = `ws-pdf-canvas-${p}`;
                     canvas.style.display = 'none';
+                    canvas.style.width = '100%';
+                    canvas.style.height = 'auto';
                     canvas.style.pointerEvents = 'none';
                     canvas.style.userSelect = 'none';
                     canvas.style.webkitUserSelect = 'none';
 
                     const badge = document.createElement('span');
-                    badge.className = 'pdf-page-number-badge';
-                    badge.textContent = `Page ${p} / ${numPages}`;
+                    badge.className = 'exam-page-badge';
+                    badge.textContent = `${p} / ${numPages}`;
                     badge.style.pointerEvents = 'none';
                     badge.style.userSelect = 'none';
 
@@ -7177,6 +7187,7 @@ function renderWorksheet(lesson) {
                         const pBaseH = pVp1.height;
                         card.dataset.baseW = String(pBaseW);
                         card.dataset.baseH = String(pBaseH);
+                        card.dataset.hydrated = '1';
                         const pScale = getPageScale(pBaseW);
                         let renderScale = pScale * dpr;
                         const maxCanvasSide = 3400;
@@ -7227,15 +7238,21 @@ function renderWorksheet(lesson) {
                 (async function hydratePageDimensions() {
                     for (let hp = 2; hp <= numPages; hp++) {
                         if (wsSessionClosed || wsToken.aborted || thisWsSessionId !== currentWorksheetRenderSessionId) return;
+                        if (hp % 4 === 0) {
+                            await new Promise(r => setTimeout(r, 0));
+                            if (wsSessionClosed || wsToken.aborted || thisWsSessionId !== currentWorksheetRenderSessionId) return;
+                        }
                         const hCard = document.getElementById(`ws-pdf-page-${hp}`);
-                        if (!hCard) continue;
+                        if (!hCard || hCard.dataset.hydrated === '1') continue;
                         try {
                             const hPage = await pdfDoc.getPage(hp);
                             if (wsSessionClosed || wsToken.aborted) return;
                             const hVp = hPage.getViewport({ scale: 1.0 });
                             hCard.dataset.baseW = String(hVp.width);
                             hCard.dataset.baseH = String(hVp.height);
-                            if (!renderedPages.has(hp)) {
+                            hCard.dataset.hydrated = '1';
+                            const isInteractingZoom = (viewportCtrl && viewportCtrl.isPinching()) || (Date.now() - lastZoomActionAt < 250);
+                            if (!renderedPages.has(hp) && !isInteractingZoom) {
                                 const hScale = getPageScale(hVp.width);
                                 const oldH = hCard.offsetHeight || 0;
                                 const newW = Math.round(hVp.width * hScale);
@@ -7253,6 +7270,7 @@ function renderWorksheet(lesson) {
 
                 if ('IntersectionObserver' in window) {
                     observer = new IntersectionObserver((entries) => {
+                        if (viewportCtrl && viewportCtrl.isPinching()) return;
                         entries.forEach((entry) => {
                             if (entry.isIntersecting) {
                                 const pNum = parseInt(entry.target.dataset.page, 10);
@@ -7266,7 +7284,7 @@ function renderWorksheet(lesson) {
                         threshold: 0.01
                     });
 
-                    mount.querySelectorAll('.pdf-page-card').forEach(c => observer.observe(c));
+                    mount.querySelectorAll('.exam-page-card').forEach(c => observer.observe(c));
                 } else {
                     for (let i = 1; i <= Math.min(numPages, 3); i++) renderPage(i);
                 }
@@ -7281,7 +7299,7 @@ function renderWorksheet(lesson) {
                     clearTimeout(scrollDebounce);
                     scrollDebounce = setTimeout(() => {
                         if (wsSessionClosed) return;
-                        const cards = mount.querySelectorAll('.pdf-page-card');
+                        const cards = mount.querySelectorAll('.exam-page-card');
                         const containerTop = scrollContainer.getBoundingClientRect().top;
                         let closestPage = 1;
                         let minDiff = Infinity;
@@ -7332,13 +7350,11 @@ function renderWorksheet(lesson) {
                     });
                 }
 
-                let viewportCtrl = null;
-
                 function flushVisibleWorksheetPages() {
                     if (wsSessionClosed) return;
                     const cur = parseInt(pageInput && pageInput.value, 10) || 1;
                     if (window.WISPdfViewport) {
-                        window.WISPdfViewport.renderVisibleCards(scrollContainer, '.pdf-page-card', renderPage, cur, numPages, 550);
+                        window.WISPdfViewport.renderVisibleCards(scrollContainer, '.exam-page-card', renderPage, cur, numPages, 600);
                     } else {
                         renderPage(cur);
                         if (cur < numPages) renderPage(cur + 1);
@@ -7348,9 +7364,10 @@ function renderWorksheet(lesson) {
 
                 function applyZoom(newZoom, zoomMeta) {
                     if (wsSessionClosed) return;
+                    lastZoomActionAt = Date.now();
                     const vpc = window.WISPdfViewport;
                     const anchor = (zoomMeta && zoomMeta.anchor)
-                        || (vpc && vpc.captureAnchor(scrollContainer, '.pdf-page-card', zoomMeta && zoomMeta.clientX, zoomMeta && zoomMeta.clientY))
+                        || (vpc && vpc.captureAnchor(scrollContainer, '.exam-page-card', zoomMeta && zoomMeta.clientX, zoomMeta && zoomMeta.clientY))
                         || null;
 
                     zoomMultiplier = Math.min(Math.max(newZoom, 0.5), 3.0);
@@ -7363,7 +7380,7 @@ function renderWorksheet(lesson) {
                     for (const pKey in activeTasks) { delete activeTasks[pKey]; }
                     renderedPages.clear();
 
-                    mount.querySelectorAll('.pdf-page-card').forEach(c => {
+                    mount.querySelectorAll('.exam-page-card').forEach(c => {
                         const cW = parseFloat(c.dataset.baseW) || baseW;
                         const cH = parseFloat(c.dataset.baseH) || baseH;
                         const pScale = getPageScale(cW);
@@ -7409,7 +7426,7 @@ function renderWorksheet(lesson) {
                         scrollContainer: scrollContainer,
                         isolationWrapper: wrapper,
                         contentTarget: mount,
-                        cardSelector: '.pdf-page-card',
+                        cardSelector: '.exam-page-card',
                         minScale: 0.5,
                         maxScale: 3.0,
                         getScale: () => zoomMultiplier,
@@ -7430,10 +7447,10 @@ function renderWorksheet(lesson) {
                     const targetState = (typeof forceState === 'boolean') ? forceState : !isCurrentlyActive;
 
                     if (targetState) {
-                        const fsAnchor = window.WISPdfViewport ? window.WISPdfViewport.captureAnchor(scrollContainer, '.pdf-page-card') : null;
+                        const fsAnchor = window.WISPdfViewport ? window.WISPdfViewport.captureAnchor(scrollContainer, '.exam-page-card') : null;
                         // Enter Fullscreen
                         wrapper.classList.add('pdf-fullscreen-active');
-                        document.body.classList.add('pdf-modal-open');
+                        document.body.classList.add('pdf-modal-open', 'exam-modal-open');
                         if (fsIcon) fsIcon.className = 'fa-solid fa-xmark';
                         if (fsText) fsText.textContent = 'Exit Fullscreen';
                         if (fsBtn) {
@@ -7463,10 +7480,10 @@ function renderWorksheet(lesson) {
                             if (viewportCtrl) viewportCtrl.resetWidthTracking();
                         }, 120);
                     } else {
-                        const exitFsAnchor = window.WISPdfViewport ? window.WISPdfViewport.captureAnchor(scrollContainer, '.pdf-page-card') : null;
+                        const exitFsAnchor = window.WISPdfViewport ? window.WISPdfViewport.captureAnchor(scrollContainer, '.exam-page-card') : null;
                         // Exit Fullscreen
                         wrapper.classList.remove('pdf-fullscreen-active');
-                        document.body.classList.remove('pdf-modal-open');
+                        document.body.classList.remove('pdf-modal-open', 'exam-modal-open');
                         if (fsIcon) fsIcon.className = 'fa-solid fa-expand';
                         if (fsText) fsText.textContent = 'Fullscreen';
                         if (fsBtn) {
@@ -7607,7 +7624,7 @@ function renderWorksheet(lesson) {
                         document.removeEventListener('fullscreenchange', onNativeFsChange);
                         document.removeEventListener('webkitfullscreenchange', onNativeFsChange);
                         scrollContainer.removeEventListener('scroll', onScrollUpdate);
-                        document.body.classList.remove('pdf-modal-open');
+                        document.body.classList.remove('pdf-modal-open', 'exam-modal-open');
                         document.body.style.overflow = '';
                         const curTopFs = document.getElementById('worksheet-fullscreen-action-btn');
                         if (curTopFs) {

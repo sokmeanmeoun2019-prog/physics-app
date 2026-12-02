@@ -30,7 +30,7 @@
         websiteOnline: STATIC_WEBSITE_ONLINE,
         maintenanceUpdatedAt: null,
         pendingWebsiteTargetState: null,
-        sharedPasswordVersion: 65,
+        sharedPasswordVersion: 66,
         lastUpdated: new Date().toISOString(),
         pendingTargetHash: window.location.hash || ''
     };

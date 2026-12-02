@@ -25,12 +25,20 @@
         const contW = scrollContainer.clientWidth || contRect.width || 1;
         const contH = scrollContainer.clientHeight || contRect.height || 1;
 
+        const visLeft = Math.max(0, contRect.left);
+        const visRight = Math.min(global.innerWidth || (contRect.left + contW), contRect.left + contW);
+        const visTop = Math.max(0, contRect.top);
+        const visBottom = Math.min(global.innerHeight || (contRect.top + contH), contRect.top + contH);
+
+        const defaultCx = (visRight > visLeft) ? ((visLeft + visRight) / 2) : (contRect.left + contW / 2);
+        const defaultCy = (visBottom > visTop) ? ((visTop + visBottom) / 2) : (contRect.top + contH / 2);
+
         const cx = (typeof focusClientX === 'number' && Number.isFinite(focusClientX))
             ? focusClientX
-            : (contRect.left + contW / 2);
+            : defaultCx;
         const cy = (typeof focusClientY === 'number' && Number.isFinite(focusClientY))
             ? focusClientY
-            : (contRect.top + contH / 2);
+            : defaultCy;
 
         const viewX = clamp(cx - contRect.left, 0, contW);
         const viewY = clamp(cy - contRect.top, 0, contH);
@@ -219,6 +227,9 @@
         let lastRatio = 1;
         let pinchAnchor = null;
         let pinchTargetEl = null;
+        let useDirectPinchResize = false;
+        let pinchRafPending = false;
+        let latestCandidateScale = 1;
 
         function resetPinchStyles(targetEl) {
             if (!targetEl) return;
@@ -230,6 +241,7 @@
         function commitPinchZoom() {
             if (!pinching) return;
             pinching = false;
+            pinchRafPending = false;
             waitForAllFingersLift = true;
             lastPinchEndedAt = Date.now();
             lastZoomAt = lastPinchEndedAt;
@@ -244,11 +256,11 @@
             const movedEnough = dx > 2 || dy > 2;
             const scaleChanged = Math.abs(targetScale - getScale()) > 0.015;
 
-            if (onApplyZoom && (scaleChanged || movedEnough)) {
+            if (onApplyZoom && (scaleChanged || movedEnough || useDirectPinchResize)) {
                 const contRect = scrollContainer.getBoundingClientRect();
                 const contW = scrollContainer.clientWidth || contRect.width || 1;
                 const contH = scrollContainer.clientHeight || contRect.height || 1;
-                const committedAnchor = (pinchAnchor && pinchAnchor.card && pinchAnchor.card.isConnected)
+                const committedAnchor = (!useDirectPinchResize && pinchAnchor && pinchAnchor.card && pinchAnchor.card.isConnected)
                     ? {
                         card: pinchAnchor.card,
                         relX: pinchAnchor.relX,
@@ -268,6 +280,7 @@
             } else if (onPreviewScale) {
                 onPreviewScale(getScale());
             }
+            useDirectPinchResize = false;
             pinchAnchor = null;
         }
 
@@ -302,8 +315,11 @@
 
                 pinchAnchor = captureAnchor(scrollContainer, cardSelector, startMidX, startMidY);
                 pinchTargetEl = resolveTargetEl();
+                // Avoid CSS GPU layer texture overflow/scrambling on tall multi-page documents (>10,000px)
+                const targetHeight = pinchTargetEl ? (pinchTargetEl.scrollHeight || pinchTargetEl.offsetHeight || 0) : 0;
+                useDirectPinchResize = Boolean(onApplyZoom && (!pinchTargetEl || pinchTargetEl === scrollContainer || targetHeight > 10000));
 
-                if (pinchTargetEl && pinchTargetEl !== scrollContainer) {
+                if (!useDirectPinchResize && pinchTargetEl && pinchTargetEl !== scrollContainer) {
                     const mRect = pinchTargetEl.getBoundingClientRect();
                     const ox = startMidX - mRect.left;
                     const oy = startMidY - mRect.top;
@@ -346,8 +362,23 @@
                 lastMidX = curMidX;
                 lastMidY = curMidY;
                 lastRatio = visualRatio;
+                latestCandidateScale = candidateScale;
 
-                if (pinchTargetEl && pinchTargetEl !== scrollContainer) {
+                if (useDirectPinchResize && onApplyZoom) {
+                    if (!pinchRafPending) {
+                        pinchRafPending = true;
+                        requestAnimationFrame(function () {
+                            pinchRafPending = false;
+                            if (!pinching || !onApplyZoom) return;
+                            onApplyZoom(latestCandidateScale, {
+                                clientX: lastMidX,
+                                clientY: lastMidY,
+                                source: 'pinch',
+                                quickResize: true
+                            });
+                        });
+                    }
+                } else if (pinchTargetEl && pinchTargetEl !== scrollContainer) {
                     pinchTargetEl.style.transform =
                         'translate3d(' + dx.toFixed(1) + 'px, ' + dy.toFixed(1) + 'px, 0) scale(' + visualRatio.toFixed(4) + ')';
                 }
